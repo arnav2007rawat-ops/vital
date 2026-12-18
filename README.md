@@ -9,12 +9,17 @@ screens, colours and program data.
 - Home: daily step goal, today's plan, this week.
 - Workout detail: exercises, sets and reps, start button.
 - Progress: week / month / year chart, stat cards, personal best.
-- Profile: member stats, settings list with a reminder switch.
+- Sign in: first name and last name. Each name has its own saved data.
+- Profile: your name, member stats, settings list with a reminder switch.
 - Programs: category chips that filter the list.
 - Program detail: four screens, one each for Strength, Cardio, Yoga and HIIT.
   Each has a week line, a progress bar, day chips and its own exercise list.
 
-A finished session is saved in the browser, so the progress card keeps its count.
+Vital asks for your first name and last name at the start. A new name makes a
+new account. The same name signs you back in to the same account. All data is
+saved in the browser storage of this device: finished sessions, streak days and
+the reminder switch. The greeting, avatar, progress counts, streak and member
+since date come from this saved data.
 
 ## Run it on your computer
 
@@ -92,9 +97,14 @@ You need JDK 17 and the Android SDK for this.
 
 ```
 src/App.tsx      screens and navigation
+src/store.ts     accounts and saved data for each user
 src/data.ts      programs, days and exercises
 src/Icon.tsx     inline icons
 src/styles.css   the design system
 ```
 
-The app stores one value in `localStorage`, under `vital.done.v1`.
+The app stores these values in `localStorage`:
+
+- `vital.accounts.v1`: the list of names.
+- `vital.session.v1`: the id of the signed-in user.
+- `vital.user.<id>.v1`: the data of one user (sessions, streak days, reminders).
