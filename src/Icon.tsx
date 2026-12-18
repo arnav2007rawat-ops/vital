@@ -45,7 +45,7 @@ const shapes: Record<string, ReactNode> = {
       <path d="M10 21h4" />
     </>
   ),
-  wifi: <path d="M2 8a16 16 0 0 1 20 0M5.5 15.5a6 6 0 0 1 6 0M12 19h.01" />,
+  wifi: <path d="M2 8a16 16 0 0 1 20 0M5.5 12a11 11 0 0 1 13 0M9 15.5a6 6 0 0 1 6 0M12 19h.01" />,
   card: (
     <>
       <rect x="2" y="5" width="20" height="14" rx="3" />
