@@ -1,0 +1,9 @@
+node_modules
+dist
+shots
+android
+ios
+.DS_Store
+*.log
+.vscode
+vital.apk
