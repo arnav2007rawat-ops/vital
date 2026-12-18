@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Capacitor } from "@capacitor/core";
 import { App as CapacitorApp } from "@capacitor/app";
 import {
@@ -11,6 +11,20 @@ import {
   type Tone,
 } from "./data";
 import { Icon } from "./Icon";
+import {
+  calcStreak,
+  dayKey,
+  emptyData,
+  initials,
+  loadAccounts,
+  loadSessionId,
+  loadUserData,
+  saveSessionId,
+  saveUserData,
+  signIn,
+  type User,
+  type UserData,
+} from "./store";
 
 type Screen =
   | { name: "home" }
@@ -20,30 +34,28 @@ type Screen =
   | { name: "programs" }
   | { name: "program"; id: string };
 
-const STORAGE_KEY = "vital.done.v1";
+type Session = { user: User | null; data: UserData };
 
-function loadDone(): Record<string, number> {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, number>;
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
+function loadSession(): Session {
+  const id = loadSessionId();
+  const user = id ? (loadAccounts().find((u) => u.id === id) ?? null) : null;
+  return { user, data: user ? loadUserData(user.id) : emptyData() };
 }
 
 export default function App() {
   const [stack, setStack] = useState<Screen[]>([{ name: "home" }]);
-  const [done, setDone] = useState<Record<string, number>>(loadDone);
+  const [session, setSession] = useState<Session>(loadSession);
   const [filter, setFilter] = useState<"all" | Category>("all");
   const [toast, setToast] = useState<string | null>(null);
+  const { user, data } = session;
 
   const screen = stack[stack.length - 1];
 
   // The Android back button and the back gesture read the stack here.
   const stackRef = useRef(stack);
   stackRef.current = stack;
+  const userRef = useRef(user);
+  userRef.current = user;
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
@@ -51,6 +63,11 @@ export default function App() {
     let active = true;
 
     CapacitorApp.addListener("backButton", () => {
+      if (!userRef.current) {
+        // The sign-in screen is the first screen. Back exits the app.
+        void CapacitorApp.exitApp();
+        return;
+      }
       const s = stackRef.current;
       if (s.length > 1) {
         setStack(s.slice(0, -1));
@@ -71,8 +88,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(done));
-  }, [done]);
+    if (session.user) saveUserData(session.user.id, session.data);
+  }, [session]);
 
   useEffect(() => {
     if (!toast) return;
@@ -93,29 +110,87 @@ export default function App() {
   }
 
   function doneCount(p: Program) {
-    const value = done[p.id];
-    return Math.min(value === undefined ? p.seedDone : value, p.days.length);
+    const value = data.done[p.id];
+    return Math.min(value === undefined ? 0 : value, p.days.length);
   }
 
   function completeSession(p: Program) {
-    const next = Math.min(doneCount(p) + 1, p.days.length);
-    setDone((d) => ({ ...d, [p.id]: next }));
+    const current = doneCount(p);
+    if (current >= p.days.length) {
+      setToast(`${p.title} is complete`);
+      return;
+    }
+    const next = current + 1;
     setToast(
       next >= p.days.length
         ? `${p.title} is complete`
         : `Session saved · ${next} of ${p.days.length} ${p.unit}`,
     );
+    setSession((s) => {
+      if (!s.user) return s;
+      return {
+        ...s,
+        data: {
+          ...s.data,
+          done: { ...s.data.done, [p.id]: next },
+          history: [...s.data.history, dayKey(new Date())],
+        },
+      };
+    });
   }
+
+  function handleSignIn(first: string, last: string) {
+    const account = signIn(first, last);
+    saveSessionId(account.id);
+    setSession({ user: account, data: loadUserData(account.id) });
+    setStack([{ name: "home" }]);
+    setFilter("all");
+  }
+
+  function signOut() {
+    saveSessionId(null);
+    setSession({ user: null, data: emptyData() });
+    setStack([{ name: "home" }]);
+    setFilter("all");
+  }
+
+  function toggleReminders() {
+    setSession((s) =>
+      s.user ? { ...s, data: { ...s.data, reminders: !s.data.reminders } } : s,
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="app">
+        <main className="screen">
+          <AuthView onContinue={handleSignIn} />
+        </main>
+      </div>
+    );
+  }
+
+  const streak = calcStreak(data.history);
 
   return (
     <div className="app">
       <main className="screen" key={screen.name === "program" ? screen.id : screen.name}>
-        {screen.name === "home" && <HomeView go={go} doneCount={doneCount} />}
+        {screen.name === "home" && (
+          <HomeView user={user} streak={streak} go={go} doneCount={doneCount} />
+        )}
         {screen.name === "detail" && (
           <DetailView back={back} onStart={() => completeSession(findProgram("strength"))} />
         )}
         {screen.name === "progress" && <ProgressView doneCount={doneCount} />}
-        {screen.name === "profile" && <ProfileView doneCount={doneCount} />}
+        {screen.name === "profile" && (
+          <ProfileView
+            user={user}
+            data={data}
+            doneCount={doneCount}
+            onSignOut={signOut}
+            onToggleReminders={toggleReminders}
+          />
+        )}
         {screen.name === "programs" && (
           <ProgramsView
             filter={filter}
@@ -143,6 +218,80 @@ export default function App() {
       )}
 
       {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}
+
+/* ---------------------------------- auth ---------------------------------- */
+
+function AuthView({ onContinue }: { onContinue: (first: string, last: string) => void }) {
+  const [first, setFirst] = useState("");
+  const [last, setLast] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const f = first.trim();
+    const l = last.trim();
+    if (!f || !l) {
+      setError("Enter your first name and your last name.");
+      return;
+    }
+    if (f.length > 40 || l.length > 40) {
+      setError("Use 40 letters or fewer for each name.");
+      return;
+    }
+    setError(null);
+    onContinue(f, l);
+  }
+
+  return (
+    <div className="page auth">
+      <header className="auth-head">
+        <div className="brand-mark">
+          <Icon name="flame" size={30} />
+        </div>
+        <h1 className="h2">Welcome to Vital</h1>
+        <p className="small muted">
+          Sign in with your real name. Your progress is saved on this device.
+        </p>
+      </header>
+
+      <form className="body" onSubmit={submit} noValidate>
+        <label className="field">
+          <span className="caption muted">First name</span>
+          <input
+            type="text"
+            name="firstName"
+            autoComplete="given-name"
+            placeholder="e.g. Ava"
+            value={first}
+            onChange={(e) => setFirst(e.target.value)}
+          />
+        </label>
+        <label className="field">
+          <span className="caption muted">Last name</span>
+          <input
+            type="text"
+            name="lastName"
+            autoComplete="family-name"
+            placeholder="e.g. Chen"
+            value={last}
+            onChange={(e) => setLast(e.target.value)}
+          />
+        </label>
+        {error && (
+          <p className="small error" role="alert">
+            {error}
+          </p>
+        )}
+        <button type="submit" className="btn">
+          Continue
+        </button>
+        <p className="small muted form-note">
+          Type the same name again to sign back in and see your saved data.
+        </p>
+      </form>
     </div>
   );
 }
@@ -208,9 +357,13 @@ function Tag({ children, tone }: { children: React.ReactNode; tone: Tone }) {
 /* ---------------------------------- home ---------------------------------- */
 
 function HomeView({
+  user,
+  streak,
   go,
   doneCount,
 }: {
+  user: User;
+  streak: number;
   go: (s: Screen) => void;
   doneCount: (p: Program) => number;
 }) {
@@ -218,15 +371,18 @@ function HomeView({
   const cardio = findProgram("cardio");
   const steps = 8420;
   const goal = 10000;
+  const today = new Date()
+    .toLocaleDateString("en-US", { weekday: "long", day: "numeric", month: "short" })
+    .toUpperCase();
 
   return (
     <div className="page">
       <header className="head">
         <div>
-          <p className="caption muted">MONDAY, 3 DEC</p>
-          <h1 className="h3">Hi, Ava</h1>
+          <p className="caption muted">{today}</p>
+          <h1 className="h3">Hi, {user.firstName}</h1>
         </div>
-        <div className="avatar">AC</div>
+        <div className="avatar">{initials(user.firstName, user.lastName)}</div>
       </header>
 
       <div className="body">
@@ -234,7 +390,7 @@ function HomeView({
           <div className="row between">
             <span className="caption soft">DAILY STEP GOAL</span>
             <span className="badge">
-              <Icon name="flame" size={12} /> 12 day streak
+              <Icon name="flame" size={12} /> {streak} day streak
             </span>
           </div>
           <div className="steps">
@@ -511,6 +667,10 @@ function ProgramView({
   const [dayIndex, setDayIndex] = useState(0);
   const day = program.days[dayIndex];
   const pct = Math.round((done / program.days.length) * 100);
+  const week = Math.min(
+    program.weeks,
+    Math.floor((done / program.days.length) * program.weeks) + 1,
+  );
 
   return (
     <div className={`program-screen tone-${program.tone}`}>
@@ -541,7 +701,9 @@ function ProgramView({
 
         <div className="prog-card">
           <div className="row between">
-            <span className="small strong">Week 1 of {program.weeks}</span>
+            <span className="small strong">
+              Week {week} of {program.weeks}
+            </span>
             <span className="caption muted">
               {done} of {program.days.length} {program.unit}
             </span>
@@ -703,8 +865,28 @@ function Stat({
 
 /* --------------------------------- profile -------------------------------- */
 
-function ProfileView({ doneCount }: { doneCount: (p: Program) => number }) {
-  const [reminders, setReminders] = useState(true);
+function ProfileView({
+  user,
+  data,
+  doneCount,
+  onSignOut,
+  onToggleReminders,
+}: {
+  user: User;
+  data: UserData;
+  doneCount: (p: Program) => number;
+  onSignOut: () => void;
+  onToggleReminders: () => void;
+}) {
+  const workouts = programs.reduce((n, p) => n + doneCount(p), 0);
+  const streak = calcStreak(data.history);
+  const hours = Math.round(
+    programs.reduce((n, p) => n + doneCount(p) * p.minutes, 0) / 60,
+  );
+  const since = new Date(user.createdAt).toLocaleDateString("en-US", {
+    month: "long",
+    year: "numeric",
+  });
 
   return (
     <div className="page">
@@ -717,22 +899,24 @@ function ProfileView({ doneCount }: { doneCount: (p: Program) => number }) {
 
       <div className="body">
         <div className="person">
-          <div className="avatar big">AC</div>
-          <h2 className="h3">Ava Chen</h2>
-          <span className="small muted">Member since March 2024</span>
+          <div className="avatar big">{initials(user.firstName, user.lastName)}</div>
+          <h2 className="h3">
+            {user.firstName} {user.lastName}
+          </h2>
+          <span className="small muted">Member since {since}</span>
         </div>
 
         <div className="card stats">
           <div className="stack-sm center">
-            <strong className="h3">{programs.reduce((n, p) => n + doneCount(p), 0) + 124}</strong>
+            <strong className="h3">{workouts}</strong>
             <span className="caption muted">Workouts</span>
           </div>
           <div className="stack-sm center">
-            <strong className="h3">12</strong>
+            <strong className="h3">{streak}</strong>
             <span className="caption muted">Day streak</span>
           </div>
           <div className="stack-sm center">
-            <strong className="h3">64</strong>
+            <strong className="h3">{hours}</strong>
             <span className="caption muted">Hours</span>
           </div>
         </div>
@@ -746,10 +930,10 @@ function ProfileView({ doneCount }: { doneCount: (p: Program) => number }) {
               <button
                 type="button"
                 role="switch"
-                aria-checked={reminders}
+                aria-checked={data.reminders}
                 aria-label="Reminders"
-                className={`toggle${reminders ? " is-on" : ""}`}
-                onClick={() => setReminders((v) => !v)}
+                className={`toggle${data.reminders ? " is-on" : ""}`}
+                onClick={onToggleReminders}
               >
                 <span />
               </button>
@@ -759,7 +943,7 @@ function ProfileView({ doneCount }: { doneCount: (p: Program) => number }) {
           <Row icon="card" label="Subscription" right={<span className="caption primary">Pro</span>} />
         </div>
 
-        <button type="button" className="btn ghost">
+        <button type="button" className="btn ghost" onClick={onSignOut}>
           <Icon name="logout" size={18} /> Sign out
         </button>
       </div>
